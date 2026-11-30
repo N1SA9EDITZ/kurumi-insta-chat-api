@@ -164,7 +164,7 @@ class Request {
     }
     
     if (response.status === 404) {
-      const error = new Error('Not found');
+      const error = new Error(`Not found (HTTP 404 ${String(response.config?.url || '').split('?')[0]})`);
       error.name = 'IgNotFoundError';
       error.response = response;
       return error;
@@ -244,6 +244,26 @@ class Request {
     return '';
   }
 
+  // A browser-cookie session has no "Authorization" header, and the mobile API answers
+  // those requests with HTTP 400/403. Build the same header the app would send from the
+  // sessionid + ds_user_id cookies (this is how cookie/sessionid logins work in other clients).
+  syntheticAuthorization() {
+    try {
+      const jar = this.client.state.cookieJar;
+      const cookies = jar.getCookiesSync(this.client.state.constants.HOST || 'https://i.instagram.com');
+      const get = (k) => (cookies.find((c) => c.key === k) || {}).value;
+      const sessionid = get('sessionid');
+      let uid = get('ds_user_id');
+      if (!sessionid) return null;
+      if (!uid) uid = decodeURIComponent(sessionid).split(':')[0];
+      if (!uid) return null;
+      const payload = JSON.stringify({ ds_user_id: String(uid), sessionid, should_use_header_over_cookies: true });
+      return 'Bearer IGT:2:' + Buffer.from(payload).toString('base64');
+    } catch (e) {
+      return null;
+    }
+  }
+
   getDefaultHeaders() {
     const cookieString = this.getCookieString();
     const headers = {
@@ -277,8 +297,9 @@ class Request {
       headers['Cookie'] = cookieString;
     }
     
-    if (this.client.state.authorization) {
-      headers['Authorization'] = this.client.state.authorization;
+    const auth = this.client.state.authorization || this.syntheticAuthorization();
+    if (auth) {
+      headers['Authorization'] = auth;
     }
     
     return headers;
