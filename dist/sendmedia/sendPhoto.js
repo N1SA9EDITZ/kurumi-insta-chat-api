@@ -72,18 +72,6 @@ async function sendPhoto(session, opts = {}) {
     throw new Error('sendPhoto: photoBuffer must be a non-empty Buffer.');
   }
   
-  // Debug: Check session state
-  console.log('[sendPhoto] Session state check:', {
-    hasRequest: !!session?.request,
-    hasRequestSend: !!session?.request?.send,
-    hasState: !!session?.state,
-    hasCsrf: !!session?.state?.cookieCsrfToken,
-    csrfValue: session?.state?.cookieCsrfToken,
-    hasDeviceId: !!session?.state?.deviceId,
-    deviceIdValue: session?.state?.deviceId,
-    hasUuid: !!session?.state?.uuid,
-    uuidValue: session?.state?.uuid
-  });
   
   // Validate session has required properties
   if (!session?.request?.send) {
@@ -135,61 +123,42 @@ async function sendPhoto(session, opts = {}) {
     form.thread_ids = JSON.stringify([String(threadId)]);
   }
 
-  // 7) Send broadcast request using configure_photo endpoint
-  const url = '/api/v1/direct_v2/threads/broadcast/configure_photo/';
-  
-  console.log('[sendPhoto] Step 2: Broadcasting to thread...');
-  console.log('[sendPhoto] Form data:', JSON.stringify(form, null, 2));
-  
-  try {
-    const response = await session.request.send({
-      url,
-      method: 'POST',
-      form,
-      signal,
-    });
-
-    console.log('[sendPhoto] Broadcast response:', response ? 'received' : 'null', typeof response);
-    if (response) {
-      console.log('[sendPhoto] Response body:', JSON.stringify(response.body || response, null, 2).slice(0, 500));
-    }
-
-    if (!response) {
-      throw new Error('sendPhoto: Empty response from Instagram broadcast endpoint.');
-    }
-    
-    // Check for error in response body
-    const body = response.body || response;
-    if (body && body.status === 'fail') {
-      throw new Error(body.message || 'Unknown failure from Instagram');
-    }
-    
-    return response;
-  } catch (err) {
-    console.log('[sendPhoto] Configure failed, trying upload_photo endpoint...');
-    console.log('[sendPhoto] Error was:', err.message);
-    // Try alternative broadcast endpoint (upload_photo)
+  // 7) Instagram changes its direct-media endpoints often, so try the known variants in turn
+  //    and keep every failure so the real reason is visible.
+  const ctx = mutationToken;
+  const base = '/api/v1/direct_v2/threads/broadcast/';
+  const formB = {
+    ...form,
+    content_type: 'photo',
+    sampled: 'true',
+    offline_threading_id: ctx,
+    is_shh_mode: '0',
+    send_attribution: 'direct_thread',
+  };
+  const attempts = [
+    ['configure_photo', form],
+    ['configure_photo', formB],
+    ['photo', formB],
+    ['upload_photo', form],
+    ['configure_photo', { ...formB, thread_id: threadId || '' }],
+  ];
+  const failures = [];
+  for (const [name, body] of attempts) {
     try {
-      const altUrl = '/api/v1/direct_v2/threads/broadcast/upload_photo/';
-      const altResponse = await session.request.send({
-        url: altUrl,
-        method: 'POST',
-        form,
-        signal,
-      });
-      
-      if (altResponse) {
-        const altBody = altResponse.body || altResponse;
-        if (altBody && altBody.status !== 'fail') {
-          return altResponse;
-        }
-      }
-    } catch (altErr) {
-      // Fallback failed, throw original error
+      const response = await session.request.send({ url: base + name + '/', method: 'POST', form: body, signal });
+      const out = response && (response.body || response);
+      if (out && out.status === 'fail') throw new Error(out.message || 'status: fail');
+      if (!response) throw new Error('empty response');
+      console.log(`[sendPhoto] sent via ${name}`);
+      return response;
+    } catch (err) {
+      const msg = normalizeError(err);
+      failures.push(`${name}: ${msg}`);
+      console.log(`[sendPhoto] ${name} failed: ${msg}`);
+      if (/login required|challenge|checkpoint|feedback_required|spam/i.test(msg)) break;
     }
-    
-    throw new Error(`sendPhoto: Broadcast failed — ${normalizeError(err)}`);
   }
+  throw new Error(`sendPhoto: Broadcast failed — ${failures.join(' | ')}`);
 }
 
 /**

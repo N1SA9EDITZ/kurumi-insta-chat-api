@@ -149,27 +149,35 @@ async function sendFile(session, opts = {}) {
     form.thread_ids = JSON.stringify([String(threadId)]);
   }
 
-  // 7) Send broadcast request
-  // Use voice_media for audio, configure_video for video
-  const url = isAudio 
-    ? '/api/v1/direct_v2/threads/broadcast/voice_media/'
-    : '/api/v1/direct_v2/threads/broadcast/configure_video/';
-  
-  try {
-    const response = await session.request.send({
-      url,
-      method: 'POST',
-      form,
-      signal,
-    });
-
-    if (!response) {
-      throw new Error('sendFile: Empty response from Instagram broadcast endpoint.');
+  // 7) Send broadcast request. Try the known endpoint variants and keep every failure.
+  const base = '/api/v1/direct_v2/threads/broadcast/';
+  const formB = {
+    ...form,
+    content_type: 'video',
+    sampled: 'true',
+    offline_threading_id: form.mutation_token || form.client_context,
+    video_result: 'deprecated',
+    send_attribution: 'direct_thread',
+  };
+  const attempts = isAudio
+    ? [['voice_media', form], ['voice_media', formB]]
+    : [['configure_video', form], ['configure_video', formB], ['video', formB], ['upload_video', form]];
+  const failures = [];
+  for (const [name, body] of attempts) {
+    try {
+      const response = await session.request.send({ url: base + name + '/', method: 'POST', form: body, signal });
+      if (!response) throw new Error('empty response');
+      const out = response.body || response;
+      if (out && out.status === 'fail') throw new Error(out.message || 'status: fail');
+      return response;
+    } catch (err) {
+      const msg = normalizeError(err);
+      failures.push(`${name}: ${msg}`);
+      console.log(`[sendFile] ${name} failed: ${msg}`);
+      if (/login required|challenge|checkpoint|feedback_required|spam/i.test(msg)) break;
     }
-    return response;
-  } catch (err) {
-    throw new Error(`sendFile: Broadcast failed — ${normalizeError(err)}`);
   }
+  throw new Error(`sendFile: Broadcast failed — ${failures.join(' | ')}`);
 }
 
 /**
