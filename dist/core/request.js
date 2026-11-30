@@ -93,6 +93,37 @@ class Request {
     }
   }
 
+  // Same session, but through the website API (www.instagram.com). Cookie sessions exported
+  // from a browser are web sessions, and the mobile API often answers them with
+  // "403 We're sorry, but something went wrong".
+  async webGet(url, qs) {
+    const state = this.client.state;
+    let csrf = '';
+    try { csrf = state.cookieCsrfToken || ''; } catch (e) { /* no csrf cookie */ }
+    let cookie = this.getCookieString();
+    if (!cookie) throw new Error('No cookies available for the web request');
+    const headers = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      'Accept': '*/*',
+      'Accept-Language': 'en-US,en;q=0.9',
+      'X-IG-App-ID': '936619743392459',
+      'X-ASBD-ID': '129477',
+      'X-IG-WWW-Claim': '0',
+      'X-Requested-With': 'XMLHttpRequest',
+      'X-CSRFToken': csrf,
+      'Referer': 'https://www.instagram.com/direct/inbox/',
+      'Origin': 'https://www.instagram.com',
+      'Cookie': cookie,
+    };
+    try {
+      const response = await this.httpClient.get(`https://www.instagram.com${url}`, { headers, params: qs, baseURL: undefined });
+      return { body: response.data, headers: response.headers };
+    } catch (error) {
+      if (error.response) throw this.handleResponseError(error.response);
+      throw error;
+    }
+  }
+
   updateState(response) {
     const headers = response.headers;
     

@@ -99,11 +99,27 @@ class DirectRepository extends Repository {
    * Get inbox threads with optional pagination cursor
    */
   async getInbox(cursor = null) {
-    return this.requestWithRetry(async () => {
-      const qs = cursor ? { cursor } : {};
-      const response = await this.client.request.send({ method: 'GET', url: '/api/v1/direct_v2/inbox/', qs });
-      return response.body;
-    });
+    const qs = cursor ? { cursor } : {};
+    try {
+      return await this.requestWithRetry(async () => {
+        const response = await this.client.request.send({ method: 'GET', url: '/api/v1/direct_v2/inbox/', qs });
+        return response.body;
+      });
+    } catch (mobileErr) {
+      // Mobile API refused this (cookie) session: use the website API instead.
+      const status = mobileErr.status || mobileErr.response?.status;
+      if (![400, 401, 403].includes(status) || typeof this.client.request.webGet !== 'function') throw mobileErr;
+      console.log(`[INBOX] Mobile API said "${mobileErr.message}", trying the web API...`);
+      const webQs = { persistentBadging: true, folder: '', limit: 10, thread_message_limit: 10, ...qs };
+      try {
+        const response = await this.requestWithRetry(() => this.client.request.webGet('/api/v1/direct_v2/inbox/', webQs));
+        console.log('[INBOX] Web API worked.');
+        return response.body;
+      } catch (webErr) {
+        webErr.message = `${webErr.message} (mobile: ${mobileErr.message})`;
+        throw webErr;
+      }
+    }
   }
 
   /**
